@@ -42,6 +42,13 @@ static D2D1_ROUNDED_RECT RR(const D2D1_RECT_F& r, float rad) {
     return D2D1::RoundedRect(r, rad, rad);
 }
 
+static D2D1_COLOR_F WithAlpha(D2D1_COLOR_F c, float a) {
+    c.a = a;
+    return c;
+}
+
+static const wchar_t* kUiVersion = L"1.1.0";
+
 static bool InRect(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
@@ -80,11 +87,15 @@ UiApp::UiApp()
       logExpanded_(false), hoverAny_(false), hover_(HitId::None), pressed_(HitId::None),
       forceLatest_(true), shortcut_(true), launch_(false), repairOnly_(false),
       cancel_(false), workerJoinable_(false), checkAnim_(0.0f), lastTick_(0),
-      d2d_(NULL), dwrite_(NULL), wic_(NULL), logo_(NULL), rt_(NULL), brBg_(NULL), brSurface_(NULL),
+      d2d_(NULL), dwrite_(NULL), wic_(NULL), logo_(NULL), strokeRound_(NULL),
+      geomShield_(NULL), glow_(NULL), rt_(NULL), brBg_(NULL), brSurface_(NULL),
       brSurfaceAlt_(NULL), brBorder_(NULL), brText_(NULL), brMuted_(NULL),
       brAccent_(NULL), brAccentHover_(NULL), brAccentPressed_(NULL), brSuccess_(NULL),
       brDanger_(NULL), brWarning_(NULL), brTrack_(NULL), brWhite_(NULL),
+      brAccentSoft_(NULL), brSuccessSoft_(NULL), brWarningSoft_(NULL), brDangerSoft_(NULL),
+      brDivider_(NULL), brShadow_(NULL),
       fmtH1_(NULL), fmtBrand_(NULL), fmtH2_(NULL), fmtBody_(NULL), fmtSmall_(NULL), fmtCaption_(NULL),
+      fmtBodyBold_(NULL), fmtTiny_(NULL),
       fmtMono_(NULL), fmtButton_(NULL), fmtPercent_(NULL), fmtGlyph_(NULL),
       fmtStepNum_(NULL) {}
 
@@ -93,12 +104,15 @@ UiApp::~UiApp() {
     DiscardDeviceResources();
     if (rt_) { rt_->Release(); rt_ = NULL; }
     IDWriteTextFormat* fmts[] = {fmtH1_, fmtBrand_, fmtH2_, fmtBody_, fmtSmall_, fmtCaption_,
-                                 fmtMono_, fmtButton_, fmtPercent_, fmtGlyph_, fmtStepNum_};
+                                 fmtBodyBold_, fmtTiny_, fmtMono_, fmtButton_, fmtPercent_,
+                                 fmtGlyph_, fmtStepNum_};
     for (size_t i = 0; i < sizeof(fmts) / sizeof(fmts[0]); ++i) if (fmts[i]) fmts[i]->Release();
     for (std::map<int, IDWriteTextFormat*>::iterator it = glyphCenter_.begin(); it != glyphCenter_.end(); ++it)
         if (it->second) it->second->Release();
     for (std::map<int, IDWriteTextFormat*>::iterator it = glyphTrailing_.begin(); it != glyphTrailing_.end(); ++it)
         if (it->second) it->second->Release();
+    if (geomShield_) { geomShield_->Release(); geomShield_ = NULL; }
+    if (strokeRound_) { strokeRound_->Release(); strokeRound_ = NULL; }
     if (wic_) wic_->Release();
     if (dwrite_) dwrite_->Release();
     if (d2d_) d2d_->Release();
@@ -126,6 +140,41 @@ bool UiApp::EnsureFactory() {
         CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                          IID_IWICImagingFactory, reinterpret_cast<void**>(&wic_));
     }
+    if (!strokeRound_ && d2d_) {
+        D2D1_STROKE_STYLE_PROPERTIES props;
+        props.startCap = D2D1_CAP_STYLE_ROUND;
+        props.endCap = D2D1_CAP_STYLE_ROUND;
+        props.dashCap = D2D1_CAP_STYLE_ROUND;
+        props.lineJoin = D2D1_LINE_JOIN_ROUND;
+        props.miterLimit = 10.0f;
+        props.dashStyle = D2D1_DASH_STYLE_SOLID;
+        props.dashOffset = 0.0f;
+        d2d_->CreateStrokeStyle(props, NULL, 0, &strokeRound_);
+    }
+    if (!geomShield_ && d2d_) {
+        ID2D1PathGeometry* g = NULL;
+        if (SUCCEEDED(d2d_->CreatePathGeometry(&g)) && g) {
+            ID2D1GeometrySink* sink = NULL;
+            if (SUCCEEDED(g->Open(&sink)) && sink) {
+                sink->BeginFigure(D2D1::Point2F(12.0f, 2.0f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(D2D1::Point2F(20.0f, 5.0f));
+                sink->AddLine(D2D1::Point2F(20.0f, 11.0f));
+                sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(20.0f, 16.5f),
+                                                    D2D1::Point2F(16.0f, 20.0f),
+                                                    D2D1::Point2F(12.0f, 22.0f)));
+                sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(8.0f, 20.0f),
+                                                    D2D1::Point2F(4.0f, 16.5f),
+                                                    D2D1::Point2F(4.0f, 11.0f)));
+                sink->AddLine(D2D1::Point2F(4.0f, 5.0f));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                sink->Release();
+                geomShield_ = g;
+            } else {
+                g->Release();
+            }
+        }
+    }
     return true;
 }
 
@@ -137,8 +186,11 @@ void UiApp::CreateFormats() {
     if (!fmtBrand_) fmtBrand_ = MakeFormat(dwrite_, L"Cambria", DWRITE_FONT_WEIGHT_BOLD, 19.5f);
     fmtH2_ = MakeFormat(dwrite_, L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 17.0f);
     fmtBody_ = MakeFormat(dwrite_, ui, DWRITE_FONT_WEIGHT_NORMAL, 13.5f);
+    fmtBodyBold_ = MakeFormat(dwrite_, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5f);
     fmtSmall_ = MakeFormat(dwrite_, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.0f);
     fmtCaption_ = MakeFormat(dwrite_, ui, DWRITE_FONT_WEIGHT_NORMAL, 11.0f);
+    fmtTiny_ = MakeFormat(dwrite_, ui, DWRITE_FONT_WEIGHT_NORMAL, 10.5f,
+                          DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     fmtMono_ = MakeFormat(dwrite_, L"Consolas", DWRITE_FONT_WEIGHT_NORMAL, 10.5f);
     fmtButton_ = MakeFormat(dwrite_, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5f,
                             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -165,22 +217,25 @@ IDWriteTextFormat* UiApp::GetGlyphFormat(float size, DWRITE_TEXT_ALIGNMENT align
 void UiApp::RebuildTheme() {
     Theme t;
     if (light_) {
-        t.bg = C(0xFAF9F5); t.surface = C(0xFFFFFF); t.surfaceAlt = C(0xF3EFE7);
-        t.border = C(0xE7E1D8); t.text = C(0x23211F); t.muted = C(0x6F6A63);
+        t.bg = C(0xFAF9F5); t.surface = C(0xFFFFFF); t.surfaceAlt = C(0xF4F1EA);
+        t.border = C(0xE7E1D8); t.divider = C(0xF0EBE2);
+        t.text = C(0x23211F); t.muted = C(0x6F6A63);
         t.accent = C(0xD97757); t.accentHover = C(0xC96545); t.accentPressed = C(0xB85738);
         t.success = C(0x3E8E6E); t.danger = C(0xC0453B); t.warning = C(0xB7791F);
-        t.track = C(0xEDE7DD); t.white = C(0xFFFFFF);
+        t.track = C(0xEDE7DD); t.white = C(0xFFFFFF); t.shadow = C(0x2B2118);
     } else {
-        t.bg = C(0x1B1A18); t.surface = C(0x242220); t.surfaceAlt = C(0x201F1D);
-        t.border = C(0x35322E); t.text = C(0xF2EFE9); t.muted = C(0xA39D94);
+        t.bg = C(0x1B1A18); t.surface = C(0x242220); t.surfaceAlt = C(0x1F1E1C);
+        t.border = C(0x35322E); t.divider = C(0x2E2B28);
+        t.text = C(0xF2EFE9); t.muted = C(0xA39D94);
         t.accent = C(0xE08A6A); t.accentHover = C(0xE99A7D); t.accentPressed = C(0xC97658);
         t.success = C(0x5BBF95); t.danger = C(0xE06C5F); t.warning = C(0xD9A441);
-        t.track = C(0x322F2B); t.white = C(0xFFFFFF);
+        t.track = C(0x322F2B); t.white = C(0xFFFFFF); t.shadow = C(0x000000);
     }
     if (brBg_) brBg_->SetColor(t.bg);
     if (brSurface_) brSurface_->SetColor(t.surface);
     if (brSurfaceAlt_) brSurfaceAlt_->SetColor(t.surfaceAlt);
     if (brBorder_) brBorder_->SetColor(t.border);
+    if (brDivider_) brDivider_->SetColor(t.divider);
     if (brText_) brText_->SetColor(t.text);
     if (brMuted_) brMuted_->SetColor(t.muted);
     if (brAccent_) brAccent_->SetColor(t.accent);
@@ -191,6 +246,31 @@ void UiApp::RebuildTheme() {
     if (brWarning_) brWarning_->SetColor(t.warning);
     if (brTrack_) brTrack_->SetColor(t.track);
     if (brWhite_) brWhite_->SetColor(t.white);
+    if (brAccentSoft_) brAccentSoft_->SetColor(WithAlpha(t.accent, 0.13f));
+    if (brSuccessSoft_) brSuccessSoft_->SetColor(WithAlpha(t.success, 0.14f));
+    if (brWarningSoft_) brWarningSoft_->SetColor(WithAlpha(t.warning, 0.14f));
+    if (brDangerSoft_) brDangerSoft_->SetColor(WithAlpha(t.danger, 0.13f));
+    if (brShadow_) brShadow_->SetColor(t.shadow);
+
+    if (glow_) { glow_->Release(); glow_ = NULL; }
+    if (rt_) {
+        D2D1_GRADIENT_STOP stops[2];
+        stops[0].position = 0.0f;
+        stops[0].color = WithAlpha(t.accent, light_ ? 0.11f : 0.14f);
+        stops[1].position = 1.0f;
+        stops[1].color = WithAlpha(t.accent, 0.0f);
+        ID2D1GradientStopCollection* coll = NULL;
+        if (SUCCEEDED(rt_->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2,
+                                                        D2D1_EXTEND_MODE_CLAMP, &coll)) && coll) {
+            D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props;
+            props.center = D2D1::Point2F(842.0f, 46.0f);
+            props.gradientOriginOffset = D2D1::Point2F(0.0f, 0.0f);
+            props.radiusX = 470.0f;
+            props.radiusY = 470.0f;
+            rt_->CreateRadialGradientBrush(props, coll, &glow_);
+            coll->Release();
+        }
+    }
 }
 
 bool UiApp::EnsureDeviceResources() {
@@ -221,6 +301,12 @@ bool UiApp::EnsureDeviceResources() {
     rt_->CreateSolidColorBrush(white, &brWarning_);
     rt_->CreateSolidColorBrush(white, &brTrack_);
     rt_->CreateSolidColorBrush(white, &brWhite_);
+    rt_->CreateSolidColorBrush(white, &brAccentSoft_);
+    rt_->CreateSolidColorBrush(white, &brSuccessSoft_);
+    rt_->CreateSolidColorBrush(white, &brWarningSoft_);
+    rt_->CreateSolidColorBrush(white, &brDangerSoft_);
+    rt_->CreateSolidColorBrush(white, &brDivider_);
+    rt_->CreateSolidColorBrush(white, &brShadow_);
     RebuildTheme();
 
     if (wic_ && !logo_) {
@@ -272,11 +358,13 @@ void UiApp::DiscardDeviceResources() {
     ID2D1SolidColorBrush** brushes[] = {
         &brBg_, &brSurface_, &brSurfaceAlt_, &brBorder_, &brText_, &brMuted_,
         &brAccent_, &brAccentHover_, &brAccentPressed_, &brSuccess_, &brDanger_,
-        &brWarning_, &brTrack_, &brWhite_
+        &brWarning_, &brTrack_, &brWhite_, &brAccentSoft_, &brSuccessSoft_,
+        &brWarningSoft_, &brDangerSoft_, &brDivider_, &brShadow_
     };
     for (size_t i = 0; i < sizeof(brushes) / sizeof(brushes[0]); ++i) {
         if (*brushes[i]) { (*brushes[i])->Release(); *brushes[i] = NULL; }
     }
+    if (glow_) { glow_->Release(); glow_ = NULL; }
     if (logo_) { logo_->Release(); logo_ = NULL; }
     if (rt_) { rt_->Release(); rt_ = NULL; }
 }
@@ -804,29 +892,138 @@ void UiApp::DrawGlyph(const D2D1_RECT_F& rect, const wchar_t* glyph, float size,
                    D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
 
+void UiApp::DrawShadow(const D2D1_RECT_F& rect, float radius, float alpha) {
+    if (!brShadow_) return;
+    for (int i = 0; i < 2; ++i) {
+        float spread = 1.0f + i * 3.0f;
+        D2D1_RECT_F r = D2D1::RectF(rect.left - spread,
+                                    rect.top + 2.0f + i * 2.0f,
+                                    rect.right + spread,
+                                    rect.bottom + 3.0f + i * 3.0f);
+        brShadow_->SetOpacity(alpha * (i == 0 ? 1.0f : 0.55f));
+        rt_->FillRoundedRectangle(RR(r, radius + spread), brShadow_);
+    }
+    brShadow_->SetOpacity(1.0f);
+}
+
 void UiApp::DrawCard(const D2D1_RECT_F& rect) {
+    DrawShadow(rect, 12.0f, light_ ? 0.055f : 0.24f);
     rt_->FillRoundedRectangle(RR(rect, 12.0f), brSurface_);
     rt_->DrawRoundedRectangle(RR(rect, 12.0f), brBorder_, 1.0f);
 }
 
-void UiApp::DrawCheckbox(const D2D1_RECT_F& rect, bool checked, const std::wstring& label,
-                         const std::wstring& sub, HitId id) {
+void UiApp::DrawPill(const D2D1_RECT_F& rect, const std::wstring& text,
+                     ID2D1Brush* bg, ID2D1Brush* fg) {
+    float h = rect.bottom - rect.top;
+    rt_->FillRoundedRectangle(RR(rect, h * 0.5f), bg);
+    DrawTextRect(rect, text, fmtTiny_, fg);
+}
+
+void UiApp::DrawCheck(const D2D1_RECT_F& rect, float stroke, ID2D1Brush* brush) {
+    float w = rect.right - rect.left, h = rect.bottom - rect.top;
+    D2D1_POINT_2F p1 = D2D1::Point2F(rect.left + w * 0.22f, rect.top + h * 0.52f);
+    D2D1_POINT_2F p2 = D2D1::Point2F(rect.left + w * 0.42f, rect.top + h * 0.72f);
+    D2D1_POINT_2F p3 = D2D1::Point2F(rect.left + w * 0.78f, rect.top + h * 0.30f);
+    rt_->DrawLine(p1, p2, brush, stroke, strokeRound_);
+    rt_->DrawLine(p2, p3, brush, stroke, strokeRound_);
+}
+
+void UiApp::DrawShield(const D2D1_RECT_F& rect, ID2D1Brush* brush) {
+    if (!geomShield_) return;
+    float s = (rect.right - rect.left) / 24.0f;
+    D2D1_MATRIX_3X2_F base = D2D1::Matrix3x2F::Scale(fit_, fit_);
+    rt_->SetTransform(base * D2D1::Matrix3x2F::Scale(s, s) *
+                      D2D1::Matrix3x2F::Translation(rect.left, rect.top));
+    rt_->FillGeometry(geomShield_, brush);
+    rt_->SetTransform(base);
+}
+
+void UiApp::DrawWarningIcon(const D2D1_RECT_F& rect, ID2D1Brush* brush) {
+    float w = rect.right - rect.left, h = rect.bottom - rect.top;
+    D2D1_POINT_2F a = D2D1::Point2F(rect.left + w * 0.5f, rect.top + h * 0.12f);
+    D2D1_POINT_2F b = D2D1::Point2F(rect.right - w * 0.08f, rect.bottom - h * 0.12f);
+    D2D1_POINT_2F c = D2D1::Point2F(rect.left + w * 0.08f, rect.bottom - h * 0.12f);
+    rt_->DrawLine(a, b, brush, 1.6f, strokeRound_);
+    rt_->DrawLine(b, c, brush, 1.6f, strokeRound_);
+    rt_->DrawLine(c, a, brush, 1.6f, strokeRound_);
+    rt_->DrawLine(D2D1::Point2F(rect.left + w * 0.5f, rect.top + h * 0.38f),
+                  D2D1::Point2F(rect.left + w * 0.5f, rect.top + h * 0.62f),
+                  brush, 1.6f, strokeRound_);
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rect.left + w * 0.5f, rect.top + h * 0.76f),
+                                   1.0f, 1.0f), brush);
+}
+
+void UiApp::DrawDownloadIcon(const D2D1_RECT_F& rect, ID2D1Brush* brush) {
+    float w = rect.right - rect.left, h = rect.bottom - rect.top;
+    float cx = rect.left + w * 0.5f;
+    rt_->DrawLine(D2D1::Point2F(cx, rect.top + h * 0.14f),
+                  D2D1::Point2F(cx, rect.top + h * 0.62f), brush, 1.6f, strokeRound_);
+    rt_->DrawLine(D2D1::Point2F(cx - w * 0.24f, rect.top + h * 0.44f),
+                  D2D1::Point2F(cx, rect.top + h * 0.64f), brush, 1.6f, strokeRound_);
+    rt_->DrawLine(D2D1::Point2F(cx + w * 0.24f, rect.top + h * 0.44f),
+                  D2D1::Point2F(cx, rect.top + h * 0.64f), brush, 1.6f, strokeRound_);
+    rt_->DrawLine(D2D1::Point2F(rect.left + w * 0.18f, rect.bottom - h * 0.12f),
+                  D2D1::Point2F(rect.right - w * 0.18f, rect.bottom - h * 0.12f),
+                  brush, 1.6f, strokeRound_);
+}
+
+void UiApp::DrawMoon(const D2D1_RECT_F& rect, ID2D1Brush* brush, ID2D1Brush* bg) {
+    float w = rect.right - rect.left, h = rect.bottom - rect.top;
+    float r = w * 0.42f;
+    float cx = rect.left + w * 0.5f, cy = rect.top + h * 0.5f;
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush);
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + r * 0.45f, cy - r * 0.32f),
+                                   r * 0.86f, r * 0.86f), bg);
+}
+
+void UiApp::DrawSun(const D2D1_RECT_F& rect, ID2D1Brush* brush) {
+    float w = rect.right - rect.left, h = rect.bottom - rect.top;
+    float cx = rect.left + w * 0.5f, cy = rect.top + h * 0.5f;
+    float r = w * 0.20f;
+    rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush, 1.4f, strokeRound_);
+    for (int i = 0; i < 8; ++i) {
+        double a = i * 3.14159265358979 / 4.0;
+        float x1 = cx + (float)cos(a) * (r + 2.4f);
+        float y1 = cy + (float)sin(a) * (r + 2.4f);
+        float x2 = cx + (float)cos(a) * (r + 4.6f);
+        float y2 = cy + (float)sin(a) * (r + 4.6f);
+        rt_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush, 1.4f, strokeRound_);
+    }
+}
+
+void UiApp::DrawOptionRow(const D2D1_RECT_F& rect, bool checked, bool required,
+                          const std::wstring& label, const std::wstring& sub, HitId id) {
     bool interactive = (id != HitId::None);
     if (interactive) AddHit(rect, id);
-    D2D1_RECT_F box = R(rect.left + 2, rect.top + 6, 20, 20);
+    bool hover = interactive && hover_ == id;
+    if (hover) rt_->FillRoundedRectangle(RR(rect, 8.0f), brSurfaceAlt_);
+
+    float cy = (rect.top + rect.bottom) * 0.5f;
+    D2D1_RECT_F box = R(rect.left + 10, cy - 10, 20, 20);
     if (checked) {
-        rt_->FillRoundedRectangle(RR(box, 5.0f), brAccent_);
-        DrawGlyph(box, L"", 12.0f, brWhite_);
+        rt_->FillRoundedRectangle(RR(box, 6.0f), brAccent_);
+        DrawCheck(R(box.left + 4, box.top + 4, 12, 12), 1.8f, brWhite_);
     } else {
-        rt_->FillRoundedRectangle(RR(box, 5.0f), brSurface_);
-        rt_->DrawRoundedRectangle(RR(box, 5.0f), brBorder_, 1.0f);
+        rt_->FillRoundedRectangle(RR(box, 6.0f), brSurface_);
+        rt_->DrawRoundedRectangle(RR(box, 6.0f), hover ? brAccent_ : brBorder_, 1.2f);
     }
-    DrawTextRect(R(rect.left + 34, rect.top - 1, rect.right - rect.left - 34, 20),
-                 label, fmtBody_, brText_);
-    if (!sub.empty()) {
-        DrawTextRect(R(rect.left + 34, rect.top + 17, rect.right - rect.left - 34, 18),
-                     sub, fmtCaption_, brMuted_);
+
+    float tx = rect.left + 42;
+    float tw = rect.right - tx - (required ? 66.0f : 16.0f);
+    if (sub.empty()) {
+        DrawTextRect(R(tx, cy - 10, tw, 20), label, fmtBody_, brText_);
+    } else {
+        DrawTextRect(R(tx, rect.top + 7, tw, 20), label, fmtBody_, brText_);
+        DrawTextEllipsis(R(tx, rect.top + 26, tw, 18), sub, fmtCaption_, brMuted_);
     }
+    if (required) {
+        DrawPill(R(rect.right - 58, cy - 10, 46, 20), W("必选"), brSurfaceAlt_, brMuted_);
+    }
+}
+
+void UiApp::DrawCheckbox(const D2D1_RECT_F& rect, bool checked, const std::wstring& label,
+                         const std::wstring& sub, HitId id) {
+    DrawOptionRow(rect, checked, false, label, sub, id);
 }
 
 void UiApp::DrawButton(const D2D1_RECT_F& rect, const std::wstring& label, bool primary,
@@ -835,13 +1032,14 @@ void UiApp::DrawButton(const D2D1_RECT_F& rect, const std::wstring& label, bool 
     bool hover = enabled && hover_ == id;
     bool press = enabled && pressed_ == id;
     if (primary) {
+        DrawShadow(rect, 10.0f, light_ ? 0.20f : 0.35f);
         ID2D1Brush* b = press ? brAccentPressed_ : (hover ? brAccentHover_ : brAccent_);
         rt_->FillRoundedRectangle(RR(rect, 10.0f), b);
         DrawTextRect(rect, label, fmtButton_, brWhite_);
     } else {
         rt_->FillRoundedRectangle(RR(rect, 10.0f), hover ? brSurfaceAlt_ : brSurface_);
-        rt_->DrawRoundedRectangle(RR(rect, 10.0f), brBorder_, 1.0f);
-        DrawTextRect(rect, label, fmtButton_, brText_);
+        rt_->DrawRoundedRectangle(RR(rect, 10.0f), hover ? brAccent_ : brBorder_, 1.0f);
+        DrawTextRect(rect, label, fmtButton_, enabled ? brText_ : brMuted_);
     }
 }
 
@@ -852,7 +1050,8 @@ void UiApp::Render() {
         hits_.clear();
         rt_->BeginDraw();
         rt_->SetTransform(D2D1::Matrix3x2F::Scale(fit_, fit_));
-        rt_->Clear(light_ ? C(0xFAF9F5) : C(0x1B1A18));
+        rt_->Clear(brBg_ ? brBg_->GetColor() : C(0xFAF9F5));
+        if (glow_) rt_->FillRectangle(R(232, 52, 648, 568), glow_);
         RenderChrome();
         RenderRail();
         switch (page_) {
@@ -874,12 +1073,12 @@ void UiApp::RenderChrome() {
     rt_->FillRectangle(R(0, 0, 880, 52), brSurface_);
     rt_->FillRectangle(R(0, 51, 880, 1), brBorder_);
 
-    // Official Claude app icon (extracted from the official MSIX).
+    // Official Claude app icon (extracted from the official MSIX at build time).
     if (logo_) {
-        rt_->DrawBitmap(logo_, R(14, 7, 38, 38), 1.0f,
+        rt_->DrawBitmap(logo_, R(16, 8, 36, 36), 1.0f,
                         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     } else {
-        const float cx = 33.0f, cy = 26.0f;
+        const float cx = 34.0f, cy = 26.0f;
         const float lens[12] = {12.0f, 8.6f, 11.0f, 9.2f, 12.0f, 8.6f,
                                 11.0f, 9.2f, 12.0f, 8.6f, 11.0f, 9.2f};
         for (int i = 0; i < 12; ++i) {
@@ -888,37 +1087,47 @@ void UiApp::RenderChrome() {
             float y1 = cy + (float)sin(a) * 2.8f;
             float x2 = cx + (float)cos(a) * lens[i];
             float y2 = cy + (float)sin(a) * lens[i];
-            rt_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brAccent_, 1.7f);
+            rt_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brAccent_, 1.7f, strokeRound_);
         }
     }
-    DrawTextRect(R(60, 2, 220, 26), L"Claude", fmtBrand_, brText_);
-    DrawTextRect(R(60, 27, 300, 20), W("Desktop 安装器 · 国内网络"), fmtCaption_, brMuted_);
+    DrawTextRect(R(62, 1, 220, 26), L"Claude", fmtBrand_, brText_);
+    DrawTextRect(R(62, 26, 320, 20), W("Desktop 安装器 · 国内网络"), fmtCaption_, brMuted_);
 
-    // Theme toggle.
-    D2D1_RECT_F theme = R(742, 10, 32, 32);
-    AddHit(theme, HitId::Theme);
-    if (hover_ == HitId::Theme) rt_->FillRoundedRectangle(RR(theme, 8), brSurfaceAlt_);
-    DrawGlyph(theme, light_ ? L"" : L"", 14.0f, brMuted_);
-
-    D2D1_RECT_F minb = R(782, 10, 32, 32);
-    AddHit(minb, HitId::Minimize);
-    if (hover_ == HitId::Minimize) rt_->FillRoundedRectangle(RR(minb, 8), brSurfaceAlt_);
-    DrawGlyph(minb, L"", 12.0f, brMuted_);
-
-    D2D1_RECT_F close = R(822, 10, 32, 32);
-    AddHit(close, HitId::Close);
-    if (hover_ == HitId::Close) {
-        rt_->FillRoundedRectangle(RR(close, 8), brDanger_);
-        DrawGlyph(close, L"", 12.0f, brWhite_);
-    } else {
-        DrawGlyph(close, L"", 12.0f, brMuted_);
+    struct Ctrl { D2D1_RECT_F rect; HitId id; };
+    Ctrl ctrls[3] = {
+        {R(742, 10, 32, 32), HitId::Theme},
+        {R(782, 10, 32, 32), HitId::Minimize},
+        {R(822, 10, 32, 32), HitId::Close}
+    };
+    for (int i = 0; i < 3; ++i) {
+        AddHit(ctrls[i].rect, ctrls[i].id);
+        bool hover = hover_ == ctrls[i].id;
+        bool isClose = ctrls[i].id == HitId::Close;
+        if (hover)
+            rt_->FillRoundedRectangle(RR(ctrls[i].rect, 8.0f),
+                                      isClose ? brDanger_ : brSurfaceAlt_);
+        ID2D1Brush* fg = (hover && isClose) ? brWhite_ : brMuted_;
+        float cx = (ctrls[i].rect.left + ctrls[i].rect.right) * 0.5f;
+        float cy = (ctrls[i].rect.top + ctrls[i].rect.bottom) * 0.5f;
+        if (ctrls[i].id == HitId::Theme) {
+            if (light_) DrawMoon(R(cx - 8, cy - 8, 16, 16), fg, hover ? brSurfaceAlt_ : brSurface_);
+            else DrawSun(R(cx - 8, cy - 8, 16, 16), fg);
+        } else if (ctrls[i].id == HitId::Minimize) {
+            rt_->DrawLine(D2D1::Point2F(cx - 5.0f, cy + 0.5f), D2D1::Point2F(cx + 5.0f, cy + 0.5f),
+                          fg, 1.2f, strokeRound_);
+        } else {
+            rt_->DrawLine(D2D1::Point2F(cx - 4.5f, cy - 4.5f), D2D1::Point2F(cx + 4.5f, cy + 4.5f),
+                          fg, 1.3f, strokeRound_);
+            rt_->DrawLine(D2D1::Point2F(cx + 4.5f, cy - 4.5f), D2D1::Point2F(cx - 4.5f, cy + 4.5f),
+                          fg, 1.3f, strokeRound_);
+        }
     }
 }
 
 void UiApp::RenderRail() {
-    rt_->FillRectangle(R(0, 52, 230, 568), brSurfaceAlt_);
-    rt_->FillRectangle(R(229, 52, 1, 568), brBorder_);
-    DrawTextRect(R(24, 72, 180, 20), W("安装进度"), fmtCaption_, brMuted_);
+    rt_->FillRectangle(R(0, 52, 232, 568), brSurfaceAlt_);
+    rt_->FillRectangle(R(231, 52, 1, 568), brBorder_);
+    DrawTextRect(R(28, 74, 180, 18), W("安装步骤"), fmtCaption_, brMuted_);
 
     int active = -1;
     if (page_ == Page::Done) active = 5;
@@ -931,169 +1140,200 @@ void UiApp::RenderRail() {
         else if (s == Stage::InstallMsix) active = 2;
         else if (s == Stage::ResolveKernel || s == Stage::DownloadKernel || s == Stage::DeployKernel) active = 3;
         else if (s == Stage::Finalize || s == Stage::Done) active = 4;
-        else if (s == Stage::Failed || s == Stage::Cancelled) {
-            Stage last = progress_.stage;
-            active = (last == Stage::Idle) ? 0 : 3;
-        }
+        else active = 3;
     }
+
     const wchar_t* labels[5] = {L"检查环境", L"下载安装包", L"安装桌面版", L"部署内核", L"完成"};
+    const wchar_t* subs[5] = {L"系统与磁盘空间", L"国内镜像 · SHA-256", L"官方 MSIX",
+                              L"host / VM agent", L"校验与快捷方式"};
+    const float top = 120.0f, gap = 64.0f;
     for (int i = 0; i < 5; ++i) {
-        float cy = 128.0f + i * 72.0f;
+        float cy = top + i * gap;
         bool done = (active > i) || (page_ == Page::Done);
         bool cur = (active == i);
         if (i > 0) {
             ID2D1Brush* lb = (done || cur) ? brAccent_ : brBorder_;
-            rt_->DrawLine(D2D1::Point2F(38, cy - 32), D2D1::Point2F(38, cy - 14), lb, 2.0f);
+            rt_->DrawLine(D2D1::Point2F(40, cy - gap + 18.0f), D2D1::Point2F(40, cy - 18.0f),
+                          lb, 2.0f, strokeRound_);
         }
-        D2D1_ELLIPSE circ = D2D1::Ellipse(D2D1::Point2F(38, cy), 13, 13);
+        D2D1_ELLIPSE circ = D2D1::Ellipse(D2D1::Point2F(40, cy), 14, 14);
+        wchar_t num[8];
+        swprintf(num, 8, L"%d", i + 1);
         if (done) {
             rt_->FillEllipse(circ, brSuccess_);
-            DrawGlyph(R(25, cy - 13, 26, 26), L"", 11.0f, brWhite_);
+            DrawCheck(R(33, cy - 7, 14, 14), 1.8f, brWhite_);
         } else if (cur) {
+            rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(40, cy), 21, 21), brAccentSoft_);
             rt_->FillEllipse(circ, brAccent_);
-            wchar_t num[8];
-            swprintf(num, 8, L"%d", i + 1);
-            if (fmtStepNum_) {
-                rt_->DrawTextW(num, (UINT32)wcslen(num), fmtStepNum_, R(25, cy - 13, 26, 26), brWhite_,
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            }
+            if (fmtStepNum_)
+                rt_->DrawTextW(num, (UINT32)wcslen(num), fmtStepNum_, R(26, cy - 14, 28, 28),
+                               brWhite_, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         } else {
             rt_->FillEllipse(circ, brSurface_);
-            rt_->DrawEllipse(circ, brBorder_, 1.0f);
-            wchar_t num[8];
-            swprintf(num, 8, L"%d", i + 1);
-            if (fmtStepNum_) {
-                rt_->DrawTextW(num, (UINT32)wcslen(num), fmtStepNum_, R(25, cy - 13, 26, 26), brMuted_,
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            }
+            rt_->DrawEllipse(circ, brBorder_, 1.2f);
+            if (fmtStepNum_)
+                rt_->DrawTextW(num, (UINT32)wcslen(num), fmtStepNum_, R(26, cy - 14, 28, 28),
+                               brMuted_, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
-        DrawTextRect(R(62, cy - 10, 150, 24), labels[i], fmtBody_,
+        DrawTextRect(R(66, cy - 11, 150, 20), labels[i], cur ? fmtBodyBold_ : fmtBody_,
                      (cur || done) ? brText_ : brMuted_);
+        if (cur) DrawTextRect(R(66, cy + 9, 150, 16), subs[i], fmtCaption_, brMuted_);
     }
 
-    D2D1_RECT_F badge = R(18, 520, 194, 58);
-    rt_->FillRoundedRectangle(RR(badge, 10), brSurface_);
-    rt_->DrawRoundedRectangle(RR(badge, 10), brBorder_, 1.0f);
-    DrawGlyph(R(30, 532, 22, 22), L"", 14.0f, brSuccess_);
-    DrawTextRect(R(58, 528, 142, 18), W("SHA-256 安全校验"), fmtSmall_, brText_);
-    DrawTextRect(R(58, 545, 142, 18), W("官方镜像 · 不执行下载内容"), fmtCaption_, brMuted_);
+    D2D1_RECT_F badge = R(20, 468, 192, 66);
+    DrawCard(badge);
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(badge.left + 28, badge.top + 33), 16, 16),
+                     brSuccessSoft_);
+    DrawShield(R(badge.left + 19, badge.top + 24, 18, 18), brSuccess_);
+    DrawTextRect(R(badge.left + 52, badge.top + 16, 130, 18), W("SHA-256 校验"), fmtSmall_, brText_);
+    DrawTextRect(R(badge.left + 52, badge.top + 35, 130, 18), W("不执行下载内容"), fmtCaption_, brMuted_);
+
+    DrawTextRect(R(20, 552, 192, 16), std::wstring(L"v") + kUiVersion + L" · MIT", fmtCaption_, brMuted_);
 }
 
 void UiApp::RenderWelcome() {
-    float x = 262, w = 570;
-    DrawTextRect(R(x, 76, w, 38), W("安装 Claude Desktop"), fmtH1_, brText_);
-    DrawTextRect(R(x, 116, w, 22),
-                 W("从国内镜像获取最新桌面版，并预置 Claude Code 内核，解决对话报错。"),
+    const float x = 264.0f, w = 568.0f;
+    DrawTextRect(R(x, 72, w, 40), W("安装 Claude Desktop"), fmtH1_, brText_);
+    DrawTextRect(R(x, 114, w, 22),
+                 W("从国内镜像获取最新桌面版，并预置 Claude Code 内核。"),
                  fmtSmall_, brMuted_);
 
-    D2D1_RECT_F status = R(x, 150, w, 56);
+    D2D1_RECT_F status = R(x, 146, w, 58);
     DrawCard(status);
-    DrawGlyph(R(x + 16, 166, 22, 22), L"", 13.0f, brAccent_);
-    DrawTextRect(R(x + 46, 162, w - 220, 18), W("自动获取最新版本 · 官方 MSIX · SHA-256 校验"),
-                 fmtSmall_, brText_);
-    DrawTextRect(R(x + 46, 181, w - 220, 18),
-                 W("代理: ") + (proxyInfo_.empty() ? W("系统代理（自动）") : proxyInfo_),
-                 fmtCaption_, brMuted_);
-    DrawTextRect(R(x + w - 154, 162, 140, 18), W("国内镜像"), fmtCaption_, brSuccess_);
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(status.left + 30, status.top + 29), 16, 16),
+                     brAccentSoft_);
+    DrawDownloadIcon(R(status.left + 22, status.top + 21, 16, 16), brAccent_);
+    DrawTextRect(R(status.left + 56, status.top + 11, w - 180, 20), W("自动获取最新版本"),
+                 fmtBodyBold_, brText_);
+    std::wstring proxyText = W("官方 MSIX · SHA-256 校验 · 代理 ") +
+                             (proxyInfo_.empty() ? W("系统（自动）") : proxyInfo_);
+    DrawTextEllipsis(R(status.left + 56, status.top + 31, w - 180, 18), proxyText,
+                     fmtCaption_, brMuted_);
+    DrawPill(R(status.right - 100, status.top + 17, 84, 24), W("国内镜像"),
+             brSuccessSoft_, brSuccess_);
 
-    D2D1_RECT_F opts = R(x, 220, w, 228);
+    const float cardTop = 216.0f;
+    D2D1_RECT_F opts = R(x, cardTop, w, 232);
     DrawCard(opts);
-    DrawCheckbox(R(x + 18, 236, w - 36, 34), true, W("安装 / 更新 Claude Desktop"),
-                 W("始终使用镜像最新版本，旧版本自动更新"), HitId::None);
-    DrawCheckbox(R(x + 18, 276, w - 36, 34), true, W("预置 Claude Code 内核"),
-                 W("解决 Host Claude Code binary not available"), HitId::None);
-    DrawCheckbox(R(x + 18, 316, w - 36, 34), shortcut_, W("创建桌面快捷方式"),
-                 std::wstring(), HitId::CheckShortcut);
-    DrawCheckbox(R(x + 18, 356, w - 36, 34), launch_, W("安装完成后启动 Claude"),
-                 std::wstring(), HitId::CheckLaunch);
-    DrawCheckbox(R(x + 18, 396, w - 36, 40), forceLatest_,
-                 W("强制使用最新内核（实验）"),
-                 W("桌面锁定版本与 npm 最新版不一致时，用最新版替换；失败自动回退"),
-                 HitId::CheckForce);
 
-    D2D1_RECT_F adv = R(x, 460, 150, 24);
+    float ry = cardTop + 8.0f;
+    DrawOptionRow(R(x + 8, ry, w - 16, 48), true, true,
+                  W("安装 / 更新 Claude Desktop"),
+                  W("始终使用镜像最新版本，旧版本自动更新"), HitId::None);
+    ry += 48.0f;
+    rt_->FillRectangle(R(x + 20, ry, w - 40, 1), brDivider_);
+    DrawOptionRow(R(x + 8, ry, w - 16, 48), true, true,
+                  W("预置 Claude Code 内核"),
+                  W("解决 Host Claude Code binary not available"), HitId::None);
+    ry += 48.0f;
+    rt_->FillRectangle(R(x + 20, ry, w - 40, 1), brDivider_);
+    DrawOptionRow(R(x + 8, ry, w - 16, 36), shortcut_, false,
+                  W("创建桌面快捷方式"), std::wstring(), HitId::CheckShortcut);
+    ry += 36.0f;
+    rt_->FillRectangle(R(x + 20, ry, w - 40, 1), brDivider_);
+    DrawOptionRow(R(x + 8, ry, w - 16, 36), launch_, false,
+                  W("安装完成后启动 Claude"), std::wstring(), HitId::CheckLaunch);
+    ry += 36.0f;
+    rt_->FillRectangle(R(x + 20, ry, w - 40, 1), brDivider_);
+    DrawOptionRow(R(x + 8, ry, w - 16, 48), forceLatest_, false,
+                  W("强制使用最新内核（实验）"),
+                  W("桌面锁定版本与 npm 最新版不一致时替换；3P 模式自动跳过"),
+                  HitId::CheckForce);
+
+    const float advY = cardTop + 232.0f + 10.0f;
+    D2D1_RECT_F adv = R(x, advY, 150, 24);
     AddHit(adv, HitId::Advanced);
-    DrawTextRect(adv, advanced_ ? W("收起高级选项") : W("高级选项"),
-                 fmtSmall_, hover_ == HitId::Advanced ? brAccent_ : brMuted_);
+    ID2D1Brush* ac = hover_ == HitId::Advanced ? brAccent_ : brMuted_;
+    DrawTextRect(adv, advanced_ ? W("收起高级选项") : W("高级选项"), fmtSmall_, ac);
     {
-        float cx2 = x + 116, cy2 = 470;
-        ID2D1Brush* cb = hover_ == HitId::Advanced ? brAccent_ : brMuted_;
+        float cx2 = x + 118.0f, cy2 = advY + 12.0f;
         if (advanced_) {
-            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 + 2), D2D1::Point2F(cx2, cy2 - 2), cb, 1.4f);
-            rt_->DrawLine(D2D1::Point2F(cx2, cy2 - 2), D2D1::Point2F(cx2 + 4, cy2 + 2), cb, 1.4f);
+            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 + 2), D2D1::Point2F(cx2, cy2 - 2),
+                          ac, 1.4f, strokeRound_);
+            rt_->DrawLine(D2D1::Point2F(cx2, cy2 - 2), D2D1::Point2F(cx2 + 4, cy2 + 2),
+                          ac, 1.4f, strokeRound_);
         } else {
-            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 - 2), D2D1::Point2F(cx2, cy2 + 2), cb, 1.4f);
-            rt_->DrawLine(D2D1::Point2F(cx2, cy2 + 2), D2D1::Point2F(cx2 + 4, cy2 - 2), cb, 1.4f);
+            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 - 2), D2D1::Point2F(cx2, cy2 + 2),
+                          ac, 1.4f, strokeRound_);
+            rt_->DrawLine(D2D1::Point2F(cx2, cy2 + 2), D2D1::Point2F(cx2 + 4, cy2 - 2),
+                          ac, 1.4f, strokeRound_);
         }
     }
 
     if (advanced_) {
-        D2D1_RECT_F card = R(x, 488, w, 44);
+        D2D1_RECT_F card = R(x, advY + 28, w, 52);
         DrawCard(card);
-        DrawCheckbox(R(x + 16, 496, w - 32, 32), repairOnly_,
-                     W("仅修复 / 覆盖内核（保留已安装桌面版）"),
-                     W("不重新安装桌面版，只部署内核"), HitId::CheckRepair);
+        DrawOptionRow(R(x + 8, advY + 30, w - 16, 48), repairOnly_, false,
+                      W("仅修复 / 覆盖内核（保留已安装桌面版）"),
+                      W("不重新安装桌面版，只部署内核"), HitId::CheckRepair);
     }
 
-    DrawButton(R(x + w - 200, 552, 200, 44), W("开始安装"), true, HitId::Start);
-    DrawButton(R(x + w - 320, 552, 108, 44), W("打开日志"), false, HitId::OpenLog);
-    DrawTextRect(R(x, 562, 300, 24), W("日志: ") + FileNameOf(logPath_), fmtCaption_, brMuted_);
+    DrawButton(R(x + w - 190, 548, 190, 44), W("开始安装"), true, HitId::Start);
+    DrawButton(R(x + w - 300, 548, 100, 44), W("打开日志"), false, HitId::OpenLog);
+    DrawTextEllipsis(R(x, 558, w - 320, 20), W("日志 ") + FileNameOf(logPath_),
+                     fmtCaption_, brMuted_);
 }
 
 void UiApp::RenderProgress() {
-    float x = 262, w = 570;
-    DrawTextRect(R(x, 76, w, 34), W("正在安装"), fmtH1_, brText_);
+    const float x = 264.0f, w = 568.0f;
+    DrawTextRect(R(x, 72, w, 40), W("正在安装"), fmtH1_, brText_);
+
     wchar_t pct[16];
     swprintf(pct, 16, L"%d%%", progress_.overall);
-    DrawTextRect(R(x, 112, 170, 58), pct, fmtPercent_, brText_);
-    DrawTextRect(R(x + 180, 128, w - 180, 28), StageName(progress_.stage), fmtH2_, brText_);
-    DrawTextRect(R(x + 180, 154, w - 180, 20), progress_.detail, fmtSmall_, brMuted_);
+    DrawTextRect(R(x, 110, 150, 60), pct, fmtPercent_, brText_);
+    DrawPill(R(x + 160, 118, 132, 24), StageName(progress_.stage), brAccentSoft_, brAccent_);
+    DrawTextEllipsis(R(x + 160, 150, w - 160, 20), progress_.detail, fmtSmall_, brMuted_);
 
-    D2D1_RECT_F track = R(x, 180, w, 10);
-    rt_->FillRoundedRectangle(RR(track, 5.0f), brTrack_);
+    D2D1_RECT_F track = R(x, 184, w, 8);
+    rt_->FillRoundedRectangle(RR(track, 4.0f), brTrack_);
     float frac = progress_.overall / 100.0f;
     if (frac > 0.0f) {
-        D2D1_RECT_F fill = R(x, 180, w * frac, 10);
-        if (fill.right - fill.left < 10.0f) fill.right = fill.left + 10.0f;
-        rt_->FillRoundedRectangle(RR(fill, 5.0f), brAccent_);
+        float fw = w * frac;
+        if (fw < 8.0f) fw = 8.0f;
+        rt_->FillRoundedRectangle(RR(R(x, 184, fw, 8), 4.0f), brAccent_);
     }
     if (progress_.total > 0) {
         std::wstring meta = FormatBytes(progress_.done) + L" / " + FormatBytes(progress_.total);
         if (progress_.speed > 0) meta += L"   " + FormatSpeed((uint64_t)progress_.speed);
         if (progress_.eta >= 0) meta += L"   剩余 " + FormatEta(progress_.eta);
-        DrawTextRect(R(x, 198, w, 18), meta, fmtCaption_, brMuted_);
+        DrawTextRect(R(x, 200, w, 18), meta, fmtCaption_, brMuted_);
     }
 
-    float logTop = 228;
-    float logH = logExpanded_ ? 300 : 200;
-    RenderLogPanel(R(x, logTop, w, logH));
+    float logH = logExpanded_ ? 300.0f : 196.0f;
+    RenderLogPanel(R(x, 226, w, logH));
 
-    DrawButton(R(x + w - 200, 552, 200, 44), W("取消"), false, HitId::Cancel);
-    DrawTextRect(R(x, 562, 440, 24), W("下载可断点续传；安装期间请勿关闭窗口"),
+    DrawButton(R(x + w - 190, 548, 190, 44), W("取消"), false, HitId::Cancel);
+    DrawTextRect(R(x, 558, w - 220, 20), W("下载支持断点续传；安装期间请勿关闭窗口"),
                  fmtCaption_, brMuted_);
 }
 
 void UiApp::RenderLogPanel(const D2D1_RECT_F& rect) {
     DrawCard(rect);
-    DrawTextRect(R(rect.left + 16, rect.top + 10, 200, 18), W("安装日志"), fmtSmall_, brText_);
-    D2D1_RECT_F toggle = R(rect.right - 92, rect.top + 8, 78, 22);
+    DrawTextRect(R(rect.left + 16, rect.top + 11, 200, 18), W("安装日志"), fmtSmall_, brText_);
+    D2D1_RECT_F toggle = R(rect.right - 92, rect.top + 9, 78, 22);
     AddHit(toggle, HitId::ToggleLog);
-    DrawTextRect(toggle, logExpanded_ ? W("收起") : W("展开"), fmtCaption_,
-                 hover_ == HitId::ToggleLog ? brAccent_ : brMuted_, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    ID2D1Brush* tb = hover_ == HitId::ToggleLog ? brAccent_ : brMuted_;
+    DrawTextRect(toggle, logExpanded_ ? W("收起") : W("展开"), fmtCaption_, tb);
     {
-        float cx2 = rect.right - 20, cy2 = rect.top + 17;
+        float cx2 = rect.right - 20.0f, cy2 = rect.top + 18.0f;
         if (logExpanded_) {
-            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 + 2), D2D1::Point2F(cx2, cy2 - 2), brMuted_, 1.4f);
-            rt_->DrawLine(D2D1::Point2F(cx2, cy2 - 2), D2D1::Point2F(cx2 + 4, cy2 + 2), brMuted_, 1.4f);
+            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 + 2), D2D1::Point2F(cx2, cy2 - 2),
+                          tb, 1.4f, strokeRound_);
+            rt_->DrawLine(D2D1::Point2F(cx2, cy2 - 2), D2D1::Point2F(cx2 + 4, cy2 + 2),
+                          tb, 1.4f, strokeRound_);
         } else {
-            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 - 2), D2D1::Point2F(cx2, cy2 + 2), brMuted_, 1.4f);
-            rt_->DrawLine(D2D1::Point2F(cx2, cy2 + 2), D2D1::Point2F(cx2 + 4, cy2 - 2), brMuted_, 1.4f);
+            rt_->DrawLine(D2D1::Point2F(cx2 - 4, cy2 - 2), D2D1::Point2F(cx2, cy2 + 2),
+                          tb, 1.4f, strokeRound_);
+            rt_->DrawLine(D2D1::Point2F(cx2, cy2 + 2), D2D1::Point2F(cx2 + 4, cy2 - 2),
+                          tb, 1.4f, strokeRound_);
         }
     }
-    rt_->FillRectangle(R(rect.left + 1, rect.top + 34, rect.right - rect.left - 2, 1), brBorder_);
 
-    D2D1_RECT_F clip = R(rect.left + 14, rect.top + 40, rect.right - rect.left - 28,
-                         rect.bottom - rect.top - 48);
+    D2D1_RECT_F body = R(rect.left + 10, rect.top + 36, rect.right - rect.left - 20,
+                         rect.bottom - rect.top - 46);
+    rt_->FillRoundedRectangle(RR(body, 8.0f), brSurfaceAlt_);
+    D2D1_RECT_F clip = R(body.left + 10, body.top + 8, body.right - body.left - 20,
+                         body.bottom - body.top - 16);
     rt_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     if (logs_.empty()) {
         DrawTextRect(R(clip.left, clip.top + 4, clip.right - clip.left, 18), W("等待开始…"),
@@ -1116,16 +1356,19 @@ void UiApp::RenderLogPanel(const D2D1_RECT_F& rect) {
 }
 
 void UiApp::RenderDone() {
-    float x = 262, w = 570;
+    const float x = 264.0f, w = 568.0f;
     float anim = checkAnim_;
-    D2D1_ELLIPSE circ = D2D1::Ellipse(D2D1::Point2F(x + 28, 100), 26 * anim + 2, 26 * anim + 2);
-    rt_->FillEllipse(circ, brSuccess_);
-    if (anim > 0.6f) DrawGlyph(R(x + 2, 74, 52, 52), L"", 24.0f, brWhite_);
-    DrawTextRect(R(x + 70, 78, w - 70, 36), W("安装完成"), fmtH1_, brText_);
-    DrawTextRect(R(x + 70, 114, w - 70, 20), W("Claude Desktop 与 Claude Code 内核已就绪"),
+    float cx = x + 30.0f, cy = 100.0f;
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 30.0f * anim + 2.0f, 30.0f * anim + 2.0f),
+                     brSuccessSoft_);
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 22.0f * anim + 2.0f, 22.0f * anim + 2.0f),
+                     brSuccess_);
+    if (anim > 0.6f) DrawCheck(R(cx - 10, cy - 10, 20, 20), 2.6f, brWhite_);
+    DrawTextRect(R(x + 74, 78, w - 74, 38), W("安装完成"), fmtH1_, brText_);
+    DrawTextRect(R(x + 74, 116, w - 74, 20), W("Claude Desktop 与 Claude Code 内核已就绪"),
                  fmtSmall_, brMuted_);
 
-    D2D1_RECT_F card = R(x, 160, w, 256);
+    D2D1_RECT_F card = R(x, 152, w, 222);
     DrawCard(card);
     struct Row { const wchar_t* label; std::wstring value; };
     Row rows[6] = {
@@ -1136,48 +1379,54 @@ void UiApp::RenderDone() {
         {L"SHA-256", summary_.checksum.size() > 20 ? summary_.checksum.substr(0, 20) + L"…" : summary_.checksum},
         {L"内核路径", summary_.kernelPath}
     };
-    float y = 178;
+    float y = card.top + 14.0f;
     for (int i = 0; i < 6; ++i) {
-        DrawTextRect(R(x + 20, y, 146, 18), rows[i].label, fmtCaption_, brMuted_);
-        D2D1_RECT_F valueRect = R(x + 168, y - 1, w - 188, 20);
+        if (i % 2 == 1)
+            rt_->FillRoundedRectangle(RR(R(card.left + 8, y - 2, w - 16, 31), 6.0f), brSurfaceAlt_);
+        DrawTextRect(R(card.left + 22, y + 2, 146, 18), rows[i].label, fmtCaption_, brMuted_);
+        D2D1_RECT_F valueRect = R(card.left + 170, y, w - 192, 20);
         std::wstring value = rows[i].value;
-        if (i == 5 && value.size() > 64)
-            value = L"…\\" + value.substr(value.size() - 60);
+        if (i == 5 && value.size() > 64) value = L"…\\" + value.substr(value.size() - 60);
         if (i == 5) DrawTextEllipsis(valueRect, value, fmtSmall_, brText_);
         else DrawTextRect(valueRect, value, fmtSmall_, brText_);
-        y += 37;
+        y += 33.0f;
     }
 
     if (summary_.forceMode) {
-        D2D1_RECT_F warn = R(x, 430, w, 48);
-        rt_->FillRoundedRectangle(RR(warn, 10), brSurface_);
-        rt_->DrawRoundedRectangle(RR(warn, 10), brWarning_, 1.0f);
-        DrawGlyph(R(x + 14, 443, 20, 20), L"", 13.0f, brWarning_);
-        DrawTextRect(R(x + 44, 438, w - 58, 32),
+        D2D1_RECT_F warn = R(x, 386, w, 50);
+        rt_->FillRoundedRectangle(RR(warn, 10.0f), brWarningSoft_);
+        DrawWarningIcon(R(x + 16, 401, 20, 20), brWarning_);
+        DrawTextRect(R(x + 46, 394, w - 62, 34),
                      W("实验模式：Desktop 锁定 ") + summary_.pinnedVersion +
                          W("，实际运行 ") + summary_.deployedVersion +
                          W("。如仍报错，请点击“恢复官方内核”。"),
-                     fmtCaption_, brMuted_);
+                     fmtCaption_, brText_);
     }
 
-    DrawButton(R(x, 552, 170, 44), W("恢复官方内核"), false, HitId::Restore);
-    DrawButton(R(x + 180, 552, 104, 44), W("打开日志"), false, HitId::OpenLog);
-    DrawButton(R(x + 294, 552, 80, 44), W("完成"), false, HitId::Finish);
-    DrawButton(R(x + w - 190, 552, 190, 44), W("启动 Claude"), true, HitId::Launch,
+    DrawButton(R(x, 548, 170, 44), W("恢复官方内核"), false, HitId::Restore);
+    DrawButton(R(x + 180, 548, 104, 44), W("打开日志"), false, HitId::OpenLog);
+    DrawButton(R(x + 294, 548, 80, 44), W("完成"), false, HitId::Finish);
+    DrawButton(R(x + w - 190, 548, 190, 44), W("启动 Claude"), true, HitId::Launch,
                !summary_.aumid.empty());
 }
 
 void UiApp::RenderError() {
-    float x = 262, w = 570;
-    DrawTextRect(R(x, 76, w, 36), W("安装失败"), fmtH1_, brDanger_);
-    D2D1_RECT_F card = R(x, 130, w, 250);
+    const float x = 264.0f, w = 568.0f;
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 22, 96), 22, 22), brDangerSoft_);
+    DrawWarningIcon(R(x + 12, 86, 20, 20), brDanger_);
+    DrawTextRect(R(x + 58, 76, w - 58, 38), W("安装失败"), fmtH1_, brText_);
+    DrawTextRect(R(x + 58, 114, w - 58, 20), W("可以重试；下载支持断点续传"), fmtSmall_, brMuted_);
+
+    D2D1_RECT_F card = R(x, 152, w, 240);
     DrawCard(card);
-    DrawTextRect(R(x + 20, 148, w - 40, 200), error_, fmtBody_, brText_);
-    DrawButton(R(x + w - 200, 552, 200, 44), W("重试"), true, HitId::Retry);
-    DrawButton(R(x + w - 320, 552, 108, 44), W("打开日志"), false, HitId::OpenLog);
-    DrawButton(R(x, 552, 160, 44), W("完成"), false, HitId::Finish);
-    DrawTextRect(R(x, 400, w, 40), W("提示：可尝试重新运行安装器；下载支持断点续传。"),
-                 fmtSmall_, brMuted_);
+    rt_->FillRoundedRectangle(RR(R(card.left + 18, card.top + 20, 3, card.bottom - card.top - 40),
+                                 1.5f), brDanger_);
+    DrawTextRect(R(card.left + 34, card.top + 20, w - 60, card.bottom - card.top - 40),
+                 error_, fmtBody_, brText_);
+
+    DrawButton(R(x + w - 190, 548, 190, 44), W("重试"), true, HitId::Retry);
+    DrawButton(R(x + w - 300, 548, 100, 44), W("打开日志"), false, HitId::OpenLog);
+    DrawButton(R(x, 548, 96, 44), W("完成"), false, HitId::Finish);
 }
 
 } // namespace cdi

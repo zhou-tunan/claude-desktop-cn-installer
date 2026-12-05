@@ -35,8 +35,8 @@ private:
         std::wstring text;
     };
     struct Theme {
-        D2D1_COLOR_F bg, surface, surfaceAlt, border, text, muted, accent, accentHover,
-            accentPressed, success, danger, warning, track, white;
+        D2D1_COLOR_F bg, surface, surfaceAlt, border, divider, text, muted, accent, accentHover,
+            accentPressed, success, danger, warning, track, white, shadow;
     };
     struct DonePayload {
         bool ok;
@@ -79,6 +79,17 @@ private:
     void RenderError();
     void RenderLogPanel(const D2D1_RECT_F& rect);
     void DrawCard(const D2D1_RECT_F& rect);
+    void DrawShadow(const D2D1_RECT_F& rect, float radius, float alpha);
+    void DrawPill(const D2D1_RECT_F& rect, const std::wstring& text,
+                  ID2D1Brush* bg, ID2D1Brush* fg);
+    void DrawCheck(const D2D1_RECT_F& rect, float stroke, ID2D1Brush* brush);
+    void DrawShield(const D2D1_RECT_F& rect, ID2D1Brush* brush);
+    void DrawWarningIcon(const D2D1_RECT_F& rect, ID2D1Brush* brush);
+    void DrawDownloadIcon(const D2D1_RECT_F& rect, ID2D1Brush* brush);
+    void DrawMoon(const D2D1_RECT_F& rect, ID2D1Brush* brush, ID2D1Brush* bg);
+    void DrawSun(const D2D1_RECT_F& rect, ID2D1Brush* brush);
+    void DrawOptionRow(const D2D1_RECT_F& rect, bool checked, bool required,
+                       const std::wstring& label, const std::wstring& sub, HitId id);
     void DrawCheckbox(const D2D1_RECT_F& rect, bool checked, const std::wstring& label,
                       const std::wstring& sub, HitId id);
     void DrawButton(const D2D1_RECT_F& rect, const std::wstring& label, bool primary,
@@ -135,6 +146,9 @@ private:
     IDWriteFactory* dwrite_;
     IWICImagingFactory* wic_;
     ID2D1Bitmap* logo_;
+    ID2D1StrokeStyle* strokeRound_;
+    ID2D1PathGeometry* geomShield_;
+    ID2D1RadialGradientBrush* glow_;
     ID2D1HwndRenderTarget* rt_;
     ID2D1SolidColorBrush* brBg_;
     ID2D1SolidColorBrush* brSurface_;
@@ -150,6 +164,12 @@ private:
     ID2D1SolidColorBrush* brWarning_;
     ID2D1SolidColorBrush* brTrack_;
     ID2D1SolidColorBrush* brWhite_;
+    ID2D1SolidColorBrush* brAccentSoft_;
+    ID2D1SolidColorBrush* brSuccessSoft_;
+    ID2D1SolidColorBrush* brWarningSoft_;
+    ID2D1SolidColorBrush* brDangerSoft_;
+    ID2D1SolidColorBrush* brDivider_;
+    ID2D1SolidColorBrush* brShadow_;
 
     IDWriteTextFormat* fmtH1_;
     IDWriteTextFormat* fmtBrand_;
@@ -157,6 +177,8 @@ private:
     IDWriteTextFormat* fmtBody_;
     IDWriteTextFormat* fmtSmall_;
     IDWriteTextFormat* fmtCaption_;
+    IDWriteTextFormat* fmtBodyBold_;
+    IDWriteTextFormat* fmtTiny_;
     IDWriteTextFormat* fmtMono_;
     IDWriteTextFormat* fmtButton_;
     IDWriteTextFormat* fmtPercent_;
