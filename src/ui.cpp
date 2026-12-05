@@ -1050,7 +1050,7 @@ void UiApp::Render() {
         hits_.clear();
         rt_->BeginDraw();
         rt_->SetTransform(D2D1::Matrix3x2F::Scale(fit_, fit_));
-        rt_->Clear(brBg_ ? brBg_->GetColor() : C(0xFAF9F5));
+        rt_->Clear(C(light_ ? 0xFAF9F5 : 0x1B1A18));
         if (glow_) rt_->FillRectangle(R(232, 52, 648, 568), glow_);
         RenderChrome();
         RenderRail();
