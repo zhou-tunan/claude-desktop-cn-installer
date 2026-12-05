@@ -1,0 +1,13 @@
+build/
+dist/
+tools/git/
+tools/gh/
+tools/w64devkit/
+tools/*.exe
+tools/run-*.bat
+res/claude-logo.png
+res/app.ico
+*.log
+*.png
+*.zip
+tools/gh-auth.bat

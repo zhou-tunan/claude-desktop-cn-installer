@@ -1,0 +1,37 @@
+#include <windows.h>
+
+101 ICON "app.ico"
+102 RCDATA "claude-logo.png"
+1 24 "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "ClaudeInstallerCN"
+            VALUE "FileDescription", "Claude Desktop Installer (China Network Edition)"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "ClaudeDesktopInstaller"
+            VALUE "OriginalFilename", "ClaudeDesktopInstaller.exe"
+            VALUE "ProductName", "Claude Desktop Installer CN"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
